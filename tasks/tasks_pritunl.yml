@@ -1,119 +1,209 @@
 ---
+# pritunl server tasks. Pritunl needs a local mongod + openvpn; both come
+# from the vendor repos added here (pritunl's own repo plus mongodb-org).
+# Web UI listens on 443 by default (DB-configured; not set by this role).
 
-  - block:
+# ---------- Debian / Ubuntu ----------
 
-    - name: PRITUNL | Add yum repo
-      yum_repository:
-        name: pritunl
-        description: pritunl repo
-        file: pritunl
-        baseurl: https://repo.pritunl.com/stable/yum/centos/7/
-        gpgcheck: no
-      become: yes
-      tags:
-        - pritunl
+  - name: Pritunl | Install repository prerequisites (Debian)
+    # minimal trixie ships neither gpg (apt_repository validates keys with it)
+    # nor gnupg
+    ansible.builtin.apt:
+      name: gnupg
+      state: present
+      update_cache: true
+      cache_valid_time: 86400
+    become: true
+    when: ansible_os_family == 'Debian'
+    tags:
+      - pritunl
 
-    - name: PRITUNL | Install EPEL
-      yum: name=epel-release state=present
-      when: ansible_distribution != "Fedora"
-      become: yes
-      tags:
-        - pritunl
+  - name: Pritunl | Install repository GPG keys (Debian)
+    ansible.builtin.get_url:
+      url: "{{ item.url }}"
+      dest: "{{ item.dest }}"
+      mode: "u=rw,g=r,o=r"
+    loop:
+      - {url: "{{ pritunl_gpg_key_url }}", dest: /usr/share/keyrings/pritunl.asc}
+      - {url: "{{ pritunl_mongo_gpg_key_url }}", dest: "/usr/share/keyrings/mongodb-server-{{ pritunl_mongo_version }}.asc"}
+    become: true
+    when: ansible_os_family == 'Debian'
+    tags:
+      - pritunl
 
-    - name: PRITUNL | Install dependencies
-      yum:
-       name:
-        - openvpn
-       state: present
-      when: ansible_distribution != "Fedora"
-      become: yes
-      tags:
-        - pritunl
+  - name: Pritunl | Add pritunl apt repository
+    ansible.builtin.apt_repository:
+      repo: "deb [signed-by=/usr/share/keyrings/pritunl.asc] {{ pritunl_apt_repo_url }} {{ ansible_distribution_release }} main"
+      filename: pritunl
+      state: present
+    become: true
+    when: ansible_os_family == 'Debian'
+    tags:
+      - pritunl
 
+  - name: Pritunl | Remove stale mongodb-org repository variants
+    # apt_repository keeps every distinct repo line in the file; remove all
+    # known wrong-component variants (active component excluded — removing
+    # and re-adding the active line would oscillate forever)
+    ansible.builtin.apt_repository:
+      repo: >-
+        deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-{{ pritunl_mongo_version }}.asc]
+        {{ pritunl_mongo_apt_ubuntu_url if ansible_distribution == 'Ubuntu' else pritunl_mongo_apt_debian_url }} {{ pritunl_mongo_apt_suite }}/mongodb-org/{{ pritunl_mongo_version }} {{ item }}
+      filename: mongodb-org
+      state: absent
+    loop: "{{ ['main', 'multiverse', 'mongodb-org'] | difference([pritunl_mongo_apt_component]) }}"
+    become: true
+    when: ansible_os_family == 'Debian'
+    tags:
+      - pritunl
 
-    - name: PRITUNL | Install dependencies
-      dnf:
-        name:
-         - openvpn
-        state: present
-      when: ansible_distribution == "Fedora"
-      become: yes
-      tags:
-        - pritunl
+  - name: Pritunl | Add mongodb-org apt repository
+    # repo.mongodb.org serves per-release suites: ubuntu <release>/mongodb-org/<v>
+    # (Release component: multiverse since 8.0), debian bookworm suite on trixie
+    # (trixie suite ships no server packages) with component main
+    ansible.builtin.apt_repository:
+      repo: >-
+        deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-{{ pritunl_mongo_version }}.asc]
+        {{ pritunl_mongo_apt_ubuntu_url if ansible_distribution == 'Ubuntu' else pritunl_mongo_apt_debian_url }} {{ pritunl_mongo_apt_suite }}/mongodb-org/{{ pritunl_mongo_version }} {{ pritunl_mongo_apt_component }}
+      filename: mongodb-org
+      state: present
+    become: true
+    when: ansible_os_family == 'Debian'
+    tags:
+      - pritunl
 
+  - name: Pritunl | Install packages (Debian)
+    # apt_repository auto-refreshed the cache after adding the new repos
+    ansible.builtin.apt:
+      name: "{{ pritunl_packages + pritunl_mongo_packages }}"
+      state: present
+    become: true
+    when: ansible_os_family == 'Debian'
+    tags:
+      - pritunl
 
-    - name: PRITUNL | Install pritunl
-      yum:
-        name:
-         - pritunl
-        state: present
-      when: ansible_distribution != "Fedora"
-      become: yes
-      tags:
-        - pritunl
+  - name: Pritunl | Ensure mongod service (Debian)
+    ansible.builtin.service:
+      name: mongod
+      state: started
+      enabled: true
+    when:
+      - docker_test is not defined
+      - ansible_os_family == 'Debian'
+    become: true
+    tags:
+      - pritunl
 
+  - name: Pritunl | Ensure pritunl service (Debian)
+    ansible.builtin.service:
+      name: pritunl
+      state: started
+      enabled: true
+    when:
+      - docker_test is not defined
+      - ansible_os_family == 'Debian'
+    become: true
+    tags:
+      - pritunl
 
-    - name: PRITUNL | Install pritunl
-      dnf:
-        name:
-         - pritunl
-        state: present
-      when: ansible_distribution == "Fedora"
-      become: yes
-      tags:
-        - pritunl
+# ---------- EL 9 ----------
 
+  - name: Pritunl | Add pritunl yum repository (EL9)
+    ansible.builtin.yum_repository:
+      name: pritunl
+      description: pritunl repository
+      file: pritunl
+      baseurl: "{{ pritunl_yum_repo_url }}"
+      gpgkey: "{{ pritunl_gpg_key_url }}"
+      gpgcheck: true
+      enabled: true
+    become: true
+    when: ansible_os_family == 'RedHat'
+    tags:
+      - pritunl
 
-    - name: PRITUNL | Start pritunl
-      service: name=pritunl state=started enabled=yes
-      when: docker_test is not defined
-      become: yes
-      tags:
-        - pritunl
+  - name: Pritunl | Add mongodb-org yum repository (EL9)
+    ansible.builtin.yum_repository:
+      name: mongodb-org-{{ pritunl_mongo_version }}
+      description: "MongoDB.org {{ pritunl_mongo_version }} Repository"
+      file: mongodb-org
+      baseurl: "{{ pritunl_mongo_yum_url }}"
+      gpgkey: "{{ pritunl_mongo_gpg_key_url }}"
+      gpgcheck: true
+      enabled: true
+    become: true
+    when: ansible_os_family == 'RedHat'
+    tags:
+      - pritunl
 
+  - name: Pritunl | Install EPEL (openvpn dependency)
+    ansible.builtin.dnf:
+      name: epel-release
+      state: present
+    become: true
+    when: ansible_os_family == 'RedHat'
+    tags:
+      - pritunl
 
-    when: ansible_os_family == "RedHat"
+  - name: Pritunl | Ensure runtime libs meet pritunl's bundled-python floor (EL9)
+    # pritunl bundles python3.12 built against openssl >= 3.3 and a sqlite with
+    # sqlite3_deserialize (>= 3.36): a stale el9 base (9.3-era) fails pritunl
+    # with ImportError AND leaves the running sshd mismatched against the new
+    # libcrypto (kex resets) — track upstream libs
+    ansible.builtin.dnf:
+      name:
+        - openssl-libs
+        - sqlite-libs
+      state: latest  # noqa: package-latest - pritunl runtime floor, track upstream
+    register: pritunl_lib_bump
+    become: true
+    when: ansible_os_family == 'RedHat'
+    tags:
+      - pritunl
 
+  - name: Pritunl | Restart sshd after library bump (EL9)
+    # the running sshd logs "OpenSSL version mismatch" against the new
+    # libcrypto and resets handshakes until restarted
+    ansible.builtin.systemd:
+      name: sshd
+      state: restarted
+    when:
+      - ansible_os_family == 'RedHat'
+      - pritunl_lib_bump is changed
+    failed_when: false
+    become: true
+    tags:
+      - pritunl
 
+  - name: Pritunl | Install packages (EL9)
+    ansible.builtin.dnf:
+      name: "{{ pritunl_packages + pritunl_mongo_packages }}"
+      state: present
+    become: true
+    when: ansible_os_family == 'RedHat'
+    tags:
+      - pritunl
 
-  - block:
+  - name: Pritunl | Ensure mongod service (EL9)
+    ansible.builtin.service:
+      name: mongod
+      state: started
+      enabled: true
+    when:
+      - docker_test is not defined
+      - ansible_os_family == 'RedHat'
+    become: true
+    tags:
+      - pritunl
 
-    - name: PRITUNL | Install key
-      apt_key: keyserver=keyserver.ubuntu.com id="CF8E292A"
-      become: yes
-      tags:
-        - pritunl
-
-    - name: PRITUNL | Install pritunl repo
-      apt_repository:
-        repo: "deb http://repo.pritunl.com/stable/apt {{ ansible_distribution_release }} main"
-        state: present
-        filename: pritunl
-      become: yes
-      tags:
-        - pritunl
-
-    - name: PRITUNL | Install dependencies
-      apt:
-        name:
-          - openvpn
-        state: present
-      become: yes
-      tags:
-        - pritunl
-
-    - name: PRITUNL | Install pritunl
-      apt: name=pritunl state=present update_cache=yes
-      become: yes
-      tags:
-        - pritunl
-
-    - name: PRITUNL | pritunl
-      service: name=pritunl state=started enabled=yes
-      when: docker_test is not defined
-      become: yes
-      tags:
-        - pritunl
-
-
-    when: ansible_os_family == "Debian"
+  - name: Pritunl | Ensure pritunl service (EL9)
+    ansible.builtin.service:
+      name: pritunl
+      state: started
+      enabled: true
+    when:
+      - docker_test is not defined
+      - ansible_os_family == 'RedHat'
+    become: true
+    tags:
+      - pritunl

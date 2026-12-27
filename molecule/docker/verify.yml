@@ -1,0 +1,54 @@
+---
+# Verify playbook for the docker scenario (what CI runs).
+# docker_test skips the service tasks in the role, and the mongo/pritunl
+# daemons are NOT exercised in CI containers (a VPN concentrator's full
+# stack needs orchestration beyond container scope). Acceptance here:
+# package + config layout + `pritunl version` only.
+- name: Verify pritunl installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert pritunl and mongodb packages present
+      ansible.builtin.assert:
+        that:
+          - "'pritunl' in ansible_facts.packages"
+          - "'mongodb-org' in ansible_facts.packages"
+        fail_msg: "pritunl/mongodb-org package is not installed"
+        success_msg: "pritunl and mongodb-org packages are installed"
+
+    - name: Verify | Stat pritunl layout paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: pritunl_layout
+      loop:
+        - /usr/bin/pritunl
+        - /usr/bin/mongod
+        - /etc/mongod.conf
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Verify | Assert pritunl layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ pritunl_layout.results }}"
+
+    - name: Verify | Report pritunl version
+      ansible.builtin.command: pritunl version
+      changed_when: false
+      register: pritunl_version_out
+
+    - name: Verify | Show pritunl version
+      ansible.builtin.debug:
+        msg: "pritunl reports {{ pritunl_version_out.stdout_lines | first | trim }}"
