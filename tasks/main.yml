@@ -1,4 +1,7 @@
 ---
 # tasks file for sa-vpn-pritunl
 
-  - include_tasks: tasks_pritunl.yml
+  - name: Pritunl | Load platform tasks
+    ansible.builtin.include_tasks: tasks_pritunl.yml
+    tags:
+      - pritunl

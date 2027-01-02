@@ -1,2 +1,33 @@
 ---
 # defaults file for sa-vpn-pritunl
+
+role_dir: "{{ role_path }}"
+
+# pritunl upstream repos (apt on Debian/Ubuntu, yum on EL). Repo dists
+# verified reachable at migration time (see README): apt noble/jammy/
+# bookworm/trixie, yum almalinux|rockylinux 8/9/10.
+pritunl_apt_repo_url: "https://repo.pritunl.com/stable/apt"
+pritunl_yum_repo_url: "https://repo.pritunl.com/stable/yum/rockylinux/9"
+pritunl_gpg_key_url: "https://raw.githubusercontent.com/pritunl/pgp/master/pritunl_repo_pub.asc"
+
+# mongodb-org server repo (pritunl requires a local mongod; the org repo
+# serves dists per release — 8.0 covers noble/trixie/redhat-9)
+pritunl_mongo_version: "8.0"
+pritunl_mongo_apt_ubuntu_url: "https://repo.mongodb.org/apt/ubuntu"
+pritunl_mongo_apt_debian_url: "https://repo.mongodb.org/apt/debian"
+# mongodb-org per-release suites: ubuntu noble/jammy have upstream dists
+# (Release component: multiverse since 8.0); newer ubuntu releases (docker
+# ubuntu2604) fall back to the noble suite — proven clean (mongod 8.0.40
+# running). debian suites ship only tools for trixie (no server packages) —
+# bookworm suite proven clean on trixie (mongod 8.0.40 active); component: main
+pritunl_mongo_apt_suite: "{{ ansible_distribution_release if ansible_distribution_release in ['jammy', 'noble'] else 'noble' if ansible_distribution == 'Ubuntu' else 'bookworm' }}"
+pritunl_mongo_apt_component: "{{ 'multiverse' if ansible_distribution == 'Ubuntu' else 'main' }}"
+pritunl_mongo_yum_url: "https://repo.mongodb.org/yum/redhat/9/mongodb-org/{{ pritunl_mongo_version }}/x86_64"
+pritunl_mongo_gpg_key_url: "https://www.mongodb.org/static/pgp/server-{{ pritunl_mongo_version }}.asc"
+
+pritunl_packages:
+  - pritunl
+  - openvpn
+
+pritunl_mongo_packages:
+  - mongodb-org

@@ -1,0 +1,129 @@
+---
+# Verify playbook for the default (libvirt) scenario.
+# pritunl SERVER acceptance (workability bar — a VPN concentrator whose
+# full data path needs real orchestration beyond molecule scope):
+#   - pritunl + mongodb-org packages present
+#   - pritunl service active+enabled, mongod service active+enabled
+#   - WEB UI LISTENER: 443/tcp bound (pritunl default web port)
+#   - HTTPS probe against https://127.0.0.1/ returns ANY sane HTTP code
+#     (asserted not connection-refused)
+#   - `pritunl version` reports
+- name: Verify pritunl installation
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert pritunl and mongodb packages present
+      ansible.builtin.assert:
+        that:
+          - "'pritunl' in ansible_facts.packages"
+          - "'mongodb-org' in ansible_facts.packages"
+          - "'openvpn' in ansible_facts.packages"
+        fail_msg: "pritunl/mongodb-org/openvpn package is not installed"
+        success_msg: "pritunl, mongodb-org and openvpn packages are installed"
+
+    - name: Verify | Stat pritunl layout paths
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: pritunl_layout
+      loop:
+        - /usr/bin/pritunl
+        - /usr/bin/mongod
+        - /etc/mongod.conf
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Verify | Assert pritunl layout exists
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ pritunl_layout.results }}"
+
+    - name: Verify | Assert pritunl service is active (systemd)
+      ansible.builtin.command: systemctl is-active pritunl
+      changed_when: false
+      register: pritunl_service_active
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert pritunl service is enabled (systemd)
+      ansible.builtin.command: systemctl is-enabled pritunl
+      changed_when: false
+      register: pritunl_service_enabled
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert mongod service is active (systemd)
+      ansible.builtin.command: systemctl is-active mongod
+      changed_when: false
+      register: mongod_service_active
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert mongod service is enabled (systemd)
+      ansible.builtin.command: systemctl is-enabled mongod
+      changed_when: false
+      register: mongod_service_enabled
+      # noqa: command-instead-of-module
+
+    - name: Verify | Assert pritunl and mongod services running and enabled
+      ansible.builtin.assert:
+        that:
+          - pritunl_service_active.stdout | trim == 'active'
+          - pritunl_service_enabled.stdout | trim == 'enabled'
+          - mongod_service_active.stdout | trim == 'active'
+          - mongod_service_enabled.stdout | trim == 'enabled'
+        fail_msg: "pritunl or mongod service is not running/enabled"
+        success_msg: "pritunl and mongod services are running and enabled"
+
+    - name: Verify | Collect TCP listeners
+      ansible.builtin.command: ss -tln
+      changed_when: false
+      register: pritunl_listeners
+
+    - name: Verify | Assert web UI port 443/tcp is bound
+      ansible.builtin.assert:
+        that:
+          - "':443' in pritunl_listeners.stdout"
+        fail_msg: "no listener bound on pritunl web port 443/tcp"
+        success_msg: "pritunl web UI listener bound on 443/tcp"
+
+    - name: Verify | Acceptance | Probe the web UI over HTTPS
+      # any sane HTTP code proves the UI answers; connection-refused fails
+      # the probe. uri module (python3 stdlib) — trixie minimal ships no curl
+      ansible.builtin.uri:
+        url: "https://127.0.0.1/"
+        validate_certs: false
+        status_code: [200, 301, 302, 303, 307, 308, 401, 403]
+      become: true
+      register: pritunl_https_probe
+      retries: 5
+      delay: 5
+      until: pritunl_https_probe.status | int >= 200
+
+    - name: Verify | Acceptance | Assert HTTPS probe got a sane code
+      ansible.builtin.assert:
+        that:
+          - pritunl_https_probe.status | int >= 200
+          - pritunl_https_probe.status | int <= 599
+        fail_msg: "pritunl web UI did not answer over HTTPS (code {{ pritunl_https_probe.status }})"
+        success_msg: "pritunl web UI answered over HTTPS (HTTP {{ pritunl_https_probe.status }})"
+
+    - name: Verify | Report pritunl version
+      ansible.builtin.command: pritunl version
+      changed_when: false
+      register: pritunl_version_out
+
+    - name: Verify | Show pritunl version
+      ansible.builtin.debug:
+        msg: "pritunl reports {{ pritunl_version_out.stdout_lines | first | trim }}"
+
+    # NOTE: privileged checks run with become (set on this play) and use
+    # absolute binary paths — the vagrant user's PATH may not include sbin.
