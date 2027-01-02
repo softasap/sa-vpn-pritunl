@@ -22,3 +22,4 @@ zcode.json
 .codegraph/
 .commandcode/
 AGENTS.md
+.python-version
